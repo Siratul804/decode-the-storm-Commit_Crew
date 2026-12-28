@@ -47,6 +47,8 @@ PAD_ORDER = True       # over-subscribed hub: pads go to the drones closest to l
 PAD_QUEUE = True       # plans wait behind the charging already planned by other drones
 RECON_GAIN = 0.3       # share of a hidden order's average value credited to revealing it
 RECON_LAST = 40        # send a drone only in the last ticks before a zone is lost; flyovers get first chance
+TOPUP = 4              # blackout: extra charging ticks considered before a trip that lands at a dark hub
+VIA = 5                # blackout: ticks saved that justify charging at a powered hub before a job at a dark one
 AVOID_PAD = 7.0        # clearance around storms / NFZs
 DOCK_R = HUB_DOCK_RADIUS - 0.5
 DROP_R = DELIVERY_RADIUS - 0.5
@@ -91,7 +93,13 @@ class SkyFleetController:
         """Predict drift, storms and NFZs for ticks now .. now + HORIZON."""
         self.now = now = s["tick"]
         self.nfz = s["no_fly_zones"]
-        self.outage = {b["hub_id"]: (b["start_tick"], b["end_tick"]) for b in reversed(s["hub_blackouts"])}
+        self.outage: dict[str, list] = {}  # hub -> announced outages (from, to) in time order, both ends dark
+        for b in sorted(s["hub_blackouts"], key=lambda q: (q["start_tick"], q["end_tick"])):
+            spans, lo, hi = self.outage.setdefault(b["hub_id"], []), b["start_tick"], b["end_tick"]
+            if spans and lo <= spans[-1][1]:  # overlapping: one long outage
+                spans[-1] = (spans[-1][0], max(hi, spans[-1][1]))
+            else:
+                spans.append((lo, hi))
         changes = {w["tick"]: w for w in s["wind_forecast"]}
         wx, wy = s["wind"]["vx"], s["wind"]["vy"]
         # Warnings come 10 ticks before a surge, which ramps up over 5 ticks and back down over
@@ -230,12 +238,19 @@ class SkyFleetController:
             x, y, t = nx, ny, t + 1
         return None
 
+    def _with_outages(self, hid: str, t: int, ticks: int) -> int:
+        """Ticks needed from tick t to get this many powered ticks at a hub, skipping announced outages."""
+        for lo, hi in self.outage.get(hid, ()) if ticks else ():
+            if t <= hi and t + ticks > lo:
+                ticks += hi + 1 - max(t, lo)
+        return ticks
+
     def _hub_rank(self, x: float, y: float, t: int, speed: float) -> list[dict]:
         """Hubs by travel time plus expected wait for power."""
         def cost(h: dict) -> tuple:
             eta = math.hypot(h["x"] - x, h["y"] - y) / speed
-            lo, hi = self.outage.get(h["id"], (1, 0))
-            return (eta + (min(30.0, hi - t - eta) if lo <= t + eta <= hi else 0.0), h["id"])
+            dark = max((hi - t - eta for lo, hi in self.outage.get(h["id"], ()) if lo <= t + eta <= hi), default=0.0)
+            return (eta + min(30.0, dark), h["id"])
         return sorted(self.hubs.values(), key=cost)
 
     def _trip(self, dr: dict, x: float, y: float, t: int, stops: list[dict], budget: float):
@@ -348,20 +363,33 @@ class SkyFleetController:
         """Exact simulation of charging + trip. Returns (rate, hub, orders, wait) or None."""
         x, y, t = leg[0], leg[1], leg[2]
         battery = dr["battery"] - leg[3]
-        lo, hi = self.outage.get(hid, (1, 0))
+        plain = self._charged_trip(dr, hid, x, y, t, battery, seq, 0)
+        if plain is None:
+            return None
+        job, dead, span = plain
+        rate = job[0] * span / (span + dead)  # landing empty at a dark hub costs the dark time as well
+        if dead > TOPUP:
+            more = self._charged_trip(dr, hid, x, y, t, battery, seq, TOPUP)
+            if more and more[0][0] > rate:
+                return more[0]
+        return (rate,) + job[1:]
+
+    def _charged_trip(self, dr: dict, hid: str, x: float, y: float, t: int, battery: float, seq: list, extra: int):
+        """(job, dark ticks met after landing, duration) for a trip with extra charging ticks beforehand."""
         wait = 0
         for _ in range(3):  # charging delays departure, which changes the trip
             trip = self._trip(dr, x, y, t + wait + 1, seq, dr["max_battery"] - LAUNCH_RESERVE)
             if trip is None:
                 return None
-            need = trip["energy"] + LAUNCH_RESERVE - battery
+            need = min(dr["max_battery"], trip["energy"] + LAUNCH_RESERVE + extra * CHARGE_RATE_PER_TICK) - battery
             ticks = math.ceil(need / CHARGE_RATE_PER_TICK) if need > 0 else 0
             if ticks:
                 ticks += self._pad_free(hid, dr["id"], t) - t
-            if ticks and t <= hi and t + ticks > lo:
-                ticks += hi + 1 - max(t, lo)
+            ticks = self._with_outages(hid, t, ticks)
             if ticks <= wait:
-                return (trip["value"] / (trip["end"] - self.now + 1.0), hid, seq, wait, need)
+                span = trip["end"] - self.now + 1.0
+                dead = self._with_outages(trip["hub"], trip["end"], 4) - 4  # delay before 4 ticks of charge
+                return (trip["value"] / span, hid, seq, wait, need), dead, span
             wait = ticks
         return None
 
@@ -510,9 +538,7 @@ class SkyFleetController:
                 return -1.0
             if need + back > battery:
                 ticks = math.ceil((need + back - battery) / CHARGE_RATE_PER_TICK)
-                lo, hi = self.outage.get(hid, (1, 0))
-                if t <= hi and t + ticks > lo:
-                    ticks += hi + 1 - max(t, lo)
+                ticks = self._with_outages(hid, t, ticks)
                 battery += math.ceil((need + back - battery) / CHARGE_RATE_PER_TICK) * CHARGE_RATE_PER_TICK
                 queue = self._pad_free(hid, did, t) - t
                 if charges is not None:
@@ -746,6 +772,32 @@ class SkyFleetController:
         """Pad ticks this drone still needs before its job, ignoring queues."""
         return max(0, math.ceil(job[4] / CHARGE_RATE_PER_TICK))
 
+    def _charge_first(self, dr: dict, dock: str | None, job: tuple) -> str | None:
+        """Powered hub to charge at before flying to a job at a dark hub, if that launches the job sooner."""
+        _, hid, _, wait, need = job
+        if wait <= max(0, math.ceil(need / CHARGE_RATE_PER_TICK)) or not self.outage.get(hid):
+            return None
+        direct = self._reach(dr, hid)
+        if direct is None:
+            return None
+        want, goal, spec = need + dr["battery"] - direct[3], self.hubs[hid], DRONE_SPECS[dr["drone_class"]]
+        best = (direct[2] + wait - VIA, "")
+        for g in sorted(self.hubs):
+            leg = None if g == hid else (dr["x"], dr["y"], self.now, 0.0) if g == dock else self._reach(dr, g)
+            if leg is None:
+                continue
+            n, gain = self._leg(dr["drone_class"], self.hubs[g]["x"], self.hubs[g]["y"], goal["x"], goal["y"], DOCK_R)
+            full = want + n * (spec["base_drain"] + DIST_DRAIN_COEFF * gain) + 1.0
+            if full > dr["max_battery"]:
+                continue
+            ticks = max(0, math.ceil((full - dr["battery"] + leg[3]) / CHARGE_RATE_PER_TICK))
+            if ticks:
+                at = self._pad_free(g, dr["id"], leg[2])
+                ticks = at - leg[2] + self._with_outages(g, at, ticks)
+            if ticks or g != dock:
+                best = min(best, (leg[2] + ticks + n, g))
+        return best[1] or None
+
     def _start(self, dr: dict, job: tuple | None) -> dict:
         did, dock = dr["id"], self._dock(dr)
         if job is None:
@@ -756,6 +808,10 @@ class SkyFleetController:
         self.job_rate = 0.9 * self.job_rate + 0.1 * rate if self.job_rate else rate
         ids = [o["id"] for o in seq]
         if dock != hid:
+            via = self._charge_first(dr, dock, job)
+            if via and via == dock:
+                return self._charge_or_idle(dr, dock)
+            hid = via or hid
             self.dest[did] = {"hub": hid, "orders": ids}
             return self._move(dr, self.hubs[hid], "fetch_" + hid)
         if wait > 0:
@@ -808,8 +864,8 @@ class SkyFleetController:
         return None
 
     def _charge_or_idle(self, dr: dict, hub_id: str) -> dict:
-        lo, hi = self.outage.get(hub_id, (1, 0))
-        if dr["battery"] < dr["max_battery"] - 0.01 and not lo <= self.now <= hi:
+        dark = any(lo <= self.now <= hi for lo, hi in self.outage.get(hub_id, ()))
+        if dr["battery"] < dr["max_battery"] - 0.01 and not dark:
             return {"type": "CHARGE", "drone_id": dr["id"], "hub_id": hub_id, "debug_label": "charge"}
         return {"type": "IDLE", "drone_id": dr["id"], "debug_label": "wait"}
 
