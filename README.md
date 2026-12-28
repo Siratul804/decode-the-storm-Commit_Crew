@@ -72,7 +72,7 @@ flowchart TD
 
 Across these 114 maps it did better on 69, worse on 37 and the same on 8, with no crashes, no-fly-zone hits or invalid actions.
 
-**Known limits:** most heavy orders go undelivered on tight budgets, blackouts still cost points, and maps that combine every hazard score far lower than the public ones.
+**Known limits:** orders over 7.5 kg are never delivered at budgets of $750 or less and mostly missed on heavy maps, blackouts still cost points, and maps that combine every hazard score far lower than the public ones.
 
 ## Run it
 
@@ -87,6 +87,8 @@ python3 run.py --bot submission/DD-2026-10BEAE7F.py --scenario pub_02_gale_corri
 |---|---|
 | [`submission/DD-2026-10BEAE7F.py`](submission/DD-2026-10BEAE7F.py) | **Final controller** (`commit_crew.py` is an identical copy) |
 | [`submission/DD-2026-10BEAE7F_video.mp4`](submission/DD-2026-10BEAE7F_video.mp4) | Captioned video |
+| [`submission/DD-2026-10BEAE7F_video_script.docx`](submission/DD-2026-10BEAE7F_video_script.docx) | Bangla-English video script |
+| [`experiments/commit_crew_v9_replan.py`](experiments/commit_crew_v9_replan.py) | Previous version, kept for rollback |
 | [`experiments/EXPERIMENT_LOG.md`](experiments/EXPERIMENT_LOG.md) | Every experiment, including the rejected ones |
 | [`docs/PARTICIPANT_GUIDE.md`](docs/PARTICIPANT_GUIDE.md) | Organisers' original guide |
 
