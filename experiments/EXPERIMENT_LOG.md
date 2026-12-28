@@ -94,3 +94,24 @@ v5: (1) only the drones closest to launching a job request a pad; (2) the fleet 
 | Normal (fresh) | 1100-1106 | 28 | +7.3 ± 2.6 | 529.9 -> 521.7 |
 
 Ablation (tuning seeds): pad order only +8.0 ± 2.8, queue forecast only +1.6 ± 2.5, both +11.7 ± 2.6.
+
+# Stage 5: private-map robustness audit (v6, current champion)
+
+`private_suite.py` builds maps from scratch (7 single-stress kinds, 7 combinations). They are our interpretation of the guide, not the hidden maps.
+v6 = v5 + two changes: (1) "hold": hover when every hub is blocked but one opens in time; (2) no HEAVY at budgets <= 750 (2 SCOUT + RUNNERs).
+Public scores are unchanged from v5 (603.03).
+
+| Paired test | n | Mean | Worst map | Worst 20% | Crashes |
+|---|---:|---:|---:|---:|---|
+| v5 vs v4, suite seeds 0-2 | 42 | +13.6 ± 3.0 | 258 -> 272 | 400.8 -> 414.4 | 0 -> 0 |
+| hold vs v5, severe storms 39-44 | 30 | +2.6 ± 2.6 | 439 -> 439 | 462.3 -> 467.4 | 1 -> 0 (NFZ 6 -> 1) |
+| hold vs v5, severe storms 500-505 (fresh) | 30 | +1.6 ± 1.9 | 416 -> 470 | 473.4 -> 482.5 | 1 -> 0 |
+| hold vs v5, suite 304-305 | 28 | 0.0 (identical) | - | - | 0 -> 0 |
+| H0S2 vs H1S4 at budget <= 750, 400-404 (discovery) | 15 | +6.0 ± 4.4 | 313 -> 299 | 316.6 -> 320.0 | 0 |
+| H0S2 vs H1S4 at budget <= 750, 410-419 (fresh) | 30 | +11.3 ± 4.3 | 237 -> 241 | 282.0 -> 285.3 | 0 |
+| v6 vs v5, suite 600-601 (fresh) | 28 | +2.6 ± 2.6 | 286 -> 283 | 409.2 -> 424.1 | 0 -> 0 |
+
+Rejected: tracking several outages per hub (`rejected_v6a_multi_outage.py`): -2.2 ± 3.8, worst 20% 418.3 -> 407.7.
+Known limits: relays are never used; some heavy long-distance orders are impossible without them (72/747 in heavy+long maps).
+Recon is passive only. If every hub is blocked at once a crash or NFZ hits are still possible ("locked" test: 1 crash, 3 hits in 25 maps, v5 and hold alike).
+Plan accuracy (`check_plans.py`): 98% of 2309 trips on the exact predicted tick, minimum landing battery 5.9.
