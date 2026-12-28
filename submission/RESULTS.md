@@ -1,3 +1,10 @@
+# Current submission: v11 (sha256 9cfab7355fb5c7df4630dc1b9578f8f02e53f4559fdbac21a19ad7057695db85)
+
+v11 = v9 + the previous plan competes with each new one, and empty drones may switch jobs when a drone has just emptied.
+114 new generated maps, not the private maps: +7.7 ± 2.3 (42), +5.4 ± 2.5 (32), +4.8 ± 2.2 (40); 69 better, 37 worse, 8 same; worst maps about equal.
+Public: 663.41 / 648.20 / 680.65 / 610.78 = 638.77 (v9 630.18). Official check passed. No crashes, zone hits or invalid actions.
+Details: Stage 13 in `experiments/EXPERIMENT_LOG.md`. The sections below are the history up to v9.
+
 # Generalization check of the submitted bot (commit 785f842)
 
 Recommendation: keep the submitted bot. No tested change beat it. Generated maps, not the private maps.

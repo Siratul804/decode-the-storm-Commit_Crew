@@ -213,7 +213,7 @@ Public unchanged (604.17). No proven total gain, and untested together with v8_b
 Below 30% delivered the energy score is scaled down. Valuing every delivery more in that case (`rejected_v9_coverage.py`):
 G_all 6400-6405 +16.3 ± 5.7 vs v7, but on top of v8_blackout it lost: 7100-7109 +0.2 vs +9.3 (n=10). Rejected.
 
-# Stage 12: generalization checks and in-flight replanning (v9_replan, current submission)
+# Stage 12: generalization checks and in-flight replanning (v9_replan, rollback baseline)
 
 ## Generalization check of the submitted bot (commit 785f842)
 
@@ -259,3 +259,20 @@ Public: 673.64 / 653.03 / 679.18 / 587.69 = 630.18 (785f842: 609.08). Official c
 Rejected in the same audit: counting blackouts from the tick a pad is free (first +2.0 and +1.4, then -1.8 ± 1.1 and -1.2 ± 0.9 on 82 new maps);
 replanning only for critical orders (+14.2 / +6.0, but 1 crash); replanning every tick (+19.5 / +3.4, more CPU).
 Low-battery waiting at powered hubs is a real pad shortage: a pad was almost never free while a low drone waited.
+
+# Stage 13: carrying the plan forward (v11_warm, current submission)
+
+Defect: v9 rebuilt the fleet plan from nothing every tick, so a good schedule could be lost.
+v11 = v9 + (1) last tick's plan, minus finished orders, competes with the fresh one; (2) empty drones may also switch jobs when a drone has just emptied.
+Public: 663.41 / 648.20 / 680.65 / 610.78 = 638.77 (v9 630.18; pub_01 -10.2 and pub_02 -4.8, pub_04 +23.1). Official check passed.
+
+| v11 vs v9, fresh seeds | n | Mean | Worst map | Worst 20% | Better / worse / same |
+|---|---:|---:|---:|---:|---:|
+| 14 suite kinds, 12000-12002 (same rule behind a switch) | 42 | +7.7 ± 2.3 | 348 -> 351 | 449.3 -> 448.5 | 30/11/1 |
+| Extreme maps, 13000-13031 (exact file) | 32 | +5.4 ± 2.5 | 249 -> 249 | 291.1 -> 289.8 | 15/12/5 |
+| Hazards, tight, pads, public variants, 13000-13003 (exact file) | 40 | +4.8 ± 2.2 | 308 -> 306 | 404.2 -> 409.5 | 24/14/2 |
+
+0 crashes, zone hits, invalid actions or fallbacks. Most CPU: 22.7 s with 8 maps running at once (v9 20.1 s).
+Screened on seeds 11100-11101 (n=28, `v11_switches.py`): change (1) alone +6.1, then +3.3 ± 2.3 on fresh maps; change (2) alone -3.2 ± 2.4;
+replan every tick +2.6; regret insertion +2.6; HEAVY steered away from light orders +0.6; TAU 55 +4.2, then +0.9 ± 2.2 on fresh maps;
+smaller reserve +0.1; 5 stops 0.0; 4 trips +0.1; 2 trips -1.5. None adopted. v10 (leave before a no-fly zone closes): +1.5 ± 1.5, rejected.

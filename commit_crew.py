@@ -67,6 +67,8 @@ class SkyFleetController:
         self.busy: dict[str, dict[str, list]] = {h: {} for h in self.hubs}  # hub -> drone -> [(from, to)] on a pad
         self.zones = {z["id"]: z for z in config["initial_recon_zones"]}  # not scanned yet
         self.scan: dict[str, str] = {}  # drone -> recon zone it is flying to
+        self.last_plan: dict[str, list] = {}  # drone -> planned trips of the previous tick
+        self.had_cargo: set[str] = set()  # drones carrying cargo last tick
         self.job_rate = 0.0  # running average value per tick of accepted jobs
         self.fallbacks = 0  # ticks answered by the emergency policy (should stay 0)
 
@@ -601,6 +603,30 @@ class SkyFleetController:
         routes: dict[str, list] = {d: [] for d in starts}
         values = {d: 0.0 for d in starts}
         self._fill(starts, caps, routes, values, pool)
+        if self.last_plan:  # last tick's plan, minus finished orders, competes with the fresh one
+            booked = self.busy
+            self.busy = {h: {} for h in self.hubs}
+            for d, spans in self.committed.items():
+                self._book(d, spans)
+            left, r2, v2 = {o["id"]: o for o in pool}, {}, {}
+            for d in starts:
+                kept = []
+                for hid, ids in self.last_plan.get(d, []):
+                    seq = [left.pop(i) for i in ids if i in left]
+                    if seq:
+                        kept.append((hid, seq))
+                kept = kept[:MAX_TRIPS]
+                v = self._route_value(starts[d], kept, d)
+                if v < 0.0:
+                    kept, v = [], 0.0
+                r2[d], v2[d] = kept, v
+                self._rebook(starts, r2, d)
+            used = {o["id"] for d in starts for _, seq in r2[d] for o in seq}
+            self._fill(starts, caps, r2, v2, [o for o in pool if o["id"] not in used])
+            if sum(v2.values()) > sum(values.values()) + 1e-6:
+                routes, values = r2, v2
+            else:
+                self.busy = booked
         rng = self.rng
         for _ in range(LNS_ROUNDS):
             placed = [o["id"] for d in starts for _, seq in routes[d] for o in seq]
@@ -623,6 +649,7 @@ class SkyFleetController:
                 routes, values = r2, v2
             else:
                 self.busy = booked
+        self.last_plan = {d: [(h, [o["id"] for o in seq]) for h, seq in v] for d, v in routes.items()}
         return routes
 
     def _after(self, dr: dict, stops: list[dict], hub: dict | None) -> tuple:
@@ -700,6 +727,9 @@ class SkyFleetController:
         orders = {o["id"]: o for o in state["orders"]}
         # A new order can change the best plan: drones still flying in empty may then switch jobs.
         replan = any(o["spawn_tick"] == self.now for o in state["orders"])
+        loaded = {d["id"] for d in state["drones"] if d["cargo"]}
+        replan = replan or bool(self.had_cargo - loaded)  # so can a drone that has just emptied
+        self.had_cargo = loaded
         acts: dict[str, dict] = {}
         free: list[dict] = []
 
@@ -729,7 +759,9 @@ class SkyFleetController:
                 if leg and not leg[4] and leg[3] + FLIGHT_RESERVE <= dr["battery"]:
                     acts[did] = self._move(dr, h, "to_" + h["id"])
                     continue
-            self.dest.pop(did, None)
+            plan = self.dest.pop(did, None)
+            if plan and plan["orders"] and plan["orders"][0] in orders:
+                self.last_plan[did] = [(orders[plan["orders"][0]]["hub_id"], plan["orders"])] + self.last_plan.get(did, [])
             free.append(dr)
 
         # Orders already promised to a drone flying in are not offered to others.
