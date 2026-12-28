@@ -45,6 +45,8 @@ LNS_ROUNDS = 10        # fleet plan: remove-and-reinsert improvement rounds
 RUIN = 5               # fleet plan: orders removed per round
 PAD_ORDER = True       # over-subscribed hub: pads go to the drones closest to launching a job
 PAD_QUEUE = True       # plans wait behind the charging already planned by other drones
+RECON_GAIN = 0.3       # share of a hidden order's average value credited to revealing it
+RECON_LAST = 40        # send a drone only in the last ticks before a zone is lost; flyovers get first chance
 AVOID_PAD = 7.0        # clearance around storms / NFZs
 DOCK_R = HUB_DOCK_RADIUS - 0.5
 DROP_R = DELIVERY_RADIUS - 0.5
@@ -61,6 +63,9 @@ class SkyFleetController:
         self.surge_start: dict[str, int] = {}  # storm_id -> tick its announced surge begins
         self.rng = random.Random(20261228)  # fixed seed: runs must be deterministic
         self.busy: dict[str, dict[str, list]] = {h: {} for h in self.hubs}  # hub -> drone -> [(from, to)] on a pad
+        self.zones = {z["id"]: z for z in config["initial_recon_zones"]}  # not scanned yet
+        self.scan: dict[str, str] = {}  # drone -> recon zone it is flying to
+        self.job_rate = 0.0  # running average value per tick of accepted jobs
         self.fallbacks = 0  # ticks answered by the emergency policy (should stay 0)
 
     # ------------------------------------------------------------------ fleet
@@ -393,6 +398,65 @@ class SkyFleetController:
             for _, _, did in sorted(keys)[self.hubs[hid]["charge_pads"]:]:
                 acts[did] = {"type": "IDLE", "drone_id": did, "debug_label": "yield_pad"}
 
+    # ------------------------------------------------------------------- recon
+    def _scan_leg(self, dr: dict, zone: dict):
+        """Exact flight until the zone centre is inside sensor range while active, then home.
+        Returns (arrival leg, total energy, tick home) or None if unsafe or outside the window."""
+        out = self._fly(dr, dr["x"], dr["y"], 0.0, self.now, zone["x"], zone["y"], dr["sensor_radius"] - 5.0)
+        # The sweep runs during the move that ends at tick out[2], i.e. at engine tick out[2] - 1.
+        if out is None or out[4] or not zone["active_tick"] < out[2] <= zone["expire_tick"] or out[2] >= self.max_ticks:
+            return None
+        for h in self._hub_rank(out[0], out[1], out[2], dr["max_speed"])[:2]:
+            back = self._fly(dr, out[0], out[1], 0.0, out[2], h["x"], h["y"], DOCK_R)
+            if back and not back[4]:
+                return out, out[3] + back[3], back[2]
+        return None
+
+    def _passing(self, zone: dict, state: dict, orders: dict) -> bool:
+        """True if a drone's committed route already sweeps the zone during its active window."""
+        for dr in state["drones"]:
+            plan = self.dest.get(dr["id"])
+            if dr["crashed"] or not (dr["cargo"] or plan):
+                continue
+            ids = dr["cargo"] + (plan["orders"] if plan else [])
+            rank = {oid: i for i, oid in enumerate(self.route.get(dr["id"], []))} if dr["cargo"] else {}
+            path = [self.hubs[plan["hub"]]] if plan else []
+            path += sorted((orders[i] for i in ids if i in orders), key=lambda o: rank.get(o["id"], 99))
+            path.append(min(self.hubs.values(), key=lambda h: math.hypot(h["x"] - path[-1]["x"], h["y"] - path[-1]["y"]) if path else 0.0))
+            x, y, t = dr["x"], dr["y"], float(self.now)
+            for p in path:
+                end = t + math.hypot(p["x"] - x, p["y"] - y) / dr["max_speed"]
+                if (t >= zone["active_tick"] and end < zone["expire_tick"] and segment_intersects_circle(
+                        x, y, p["x"], p["y"], zone["x"], zone["y"], dr["sensor_radius"] - 10.0)):
+                    return True
+                x, y, t = p["x"], p["y"], end + 1.0
+        return False
+
+    def _send_scouts(self, state: dict, orders: dict, free: list[dict]) -> dict[str, dict]:
+        """Send at most one free drone per zone when the hidden orders are worth the detour."""
+        moves: dict[str, dict] = {}
+        base = [o["base_reward"] * PRIORITY_WEIGHT.get(o["priority"], 1.0) for o in state["orders"]]
+        worth = 700.0 * sum(base) / len(base) if base else 0.0
+        for zid in sorted(self.zones):
+            zone = self.zones[zid]
+            # Hidden deadlines start at the scan, so waiting is free until the window (or the game) runs out.
+            last = min(zone["expire_tick"], self.max_ticks - 50) - RECON_LAST
+            if zid in self.scan.values() or self.now < max(last, zone["active_tick"] - 30) or self._passing(zone, state, orders):
+                continue
+            best = None
+            for dr in free:
+                trip = self._scan_leg(dr, zone) if dr["id"] not in moves else None
+                if trip is None or trip[1] + LAUNCH_RESERVE > dr["battery"]:
+                    continue
+                near = min(math.hypot(h["x"] - dr["x"], h["y"] - dr["y"]) for h in self.hubs.values())
+                extra = max(1.0, trip[2] - self.now - max(0.0, near - DOCK_R) / dr["max_speed"])
+                if best is None or (extra, dr["id"]) < (best[0], best[1]["id"]):
+                    best = (extra, dr)
+            if best and RECON_GAIN * zone["hidden_order_count"] * worth > best[0] * self.job_rate:
+                self.scan[best[1]["id"]] = zid
+                moves[best[1]["id"]] = self._move(best[1], zone, "scan_" + zid)
+        return moves
+
     # -------------------------------------------------------------- fleet plan
     def _leg(self, cls: str, x: float, y: float, gx: float, gy: float, radius: float) -> tuple[int, float]:
         """Straight-line (ticks, distance per tick) including current wind."""
@@ -574,6 +638,9 @@ class SkyFleetController:
                 rank = {oid: i for i, oid in enumerate(self.route.get(did, []))}
                 stops = sorted((orders[c] for c in dr["cargo"] if c in orders), key=lambda o: rank.get(o["id"], 99))
                 starts[did] = self._after(dr, stops, None)
+            elif did in self.scan:
+                out, _, _ = self._scan_leg(dr, self.zones[self.scan[did]]) or ((dr["x"], dr["y"], self.now, 0.0),) * 3
+                starts[did] = (dr["drone_class"], out[0], out[1], out[2], dr["battery"] - out[3])
             elif plan:
                 starts[did] = self._after(dr, [orders[i] for i in plan["orders"] if i in orders], self.hubs[plan["hub"]])
             else:
@@ -600,6 +667,9 @@ class SkyFleetController:
 
     def _decide(self, state: dict) -> list[dict]:
         self._forecast(state)
+        live = {z["id"] for z in state["recon_zones"]}
+        self.zones = {i: z for i, z in self.zones.items()
+                      if self.now <= z["expire_tick"] and (i in live or self.now < z["active_tick"])}
         waits: dict[str, int] = {}  # drones charging for a job -> ticks until launch
         orders = {o["id"]: o for o in state["orders"]}
         acts: dict[str, dict] = {}
@@ -609,6 +679,7 @@ class SkyFleetController:
             did = dr["id"]
             if dr["crashed"]:
                 self.dest.pop(did, None)
+                self.scan.pop(did, None)
                 continue
             dock = self._dock(dr)
             if dr["cargo"]:
@@ -616,6 +687,13 @@ class SkyFleetController:
                 acts[did] = self._loaded_action(dr, dock, [orders[c] for c in dr["cargo"] if c in orders])
                 waits[did] = 0  # cargo is already aboard: highest pad priority
                 continue
+            if did in self.scan:
+                zone = self.zones.get(self.scan[did])
+                trip = self._scan_leg(dr, zone) if zone else None
+                if trip and trip[1] + FLIGHT_RESERVE <= dr["battery"]:
+                    acts[did] = self._move(dr, zone, "scan_" + zone["id"])
+                    continue
+                del self.scan[did]  # scanned, expired or no longer safe: back to normal planning
             plan = self.dest.get(did)
             if plan and dock != plan["hub"]:
                 h = self.hubs[plan["hub"]]
@@ -628,6 +706,10 @@ class SkyFleetController:
 
         # Orders already promised to a drone flying in are not offered to others.
         taken = {oid for p in self.dest.values() for oid in p["orders"]}
+        if free and self.zones:
+            sent = self._send_scouts(state, orders, free)
+            acts.update(sent)
+            free = [d for d in free if d["id"] not in sent]
         if free:
             for did, job in self._planned_jobs(state, orders, free, taken).items():
                 dr = next(d for d in free if d["id"] == did)
@@ -670,7 +752,8 @@ class SkyFleetController:
             if dock:
                 return self._charge_or_idle(dr, dock)
             return self._go_home(dr, 0.0)
-        _, hid, seq, wait, _ = job
+        rate, hid, seq, wait, _ = job
+        self.job_rate = 0.9 * self.job_rate + 0.1 * rate if self.job_rate else rate
         ids = [o["id"] for o in seq]
         if dock != hid:
             self.dest[did] = {"hub": hid, "orders": ids}
@@ -780,6 +863,7 @@ class SkyFleetController:
     def _emergency(self, state: dict) -> list[dict]:
         """Dependency-free policy: docked drones charge, airborne drones fly to the nearest hub."""
         self.dest.clear()
+        self.scan.clear()
         acts = []
         for dr in state["drones"]:
             if dr["crashed"]:
