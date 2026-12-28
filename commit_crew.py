@@ -17,6 +17,7 @@ from skyfleet.helpers import (
     DELIVERY_RADIUS,
     DIST_DRAIN_COEFF,
     DRONE_SPECS,
+    HOVER_DRAIN,
     HUB_DOCK_RADIUS,
     PERISHABLE_MIN_FRESHNESS,
     STORM_BATTERY_MULT,
@@ -29,6 +30,8 @@ from skyfleet.helpers import (
 
 PRIORITY_WEIGHT = {"STANDARD": 1.0, "URGENT": 2.0, "CRITICAL": 4.0}
 FLEET_CORE = (("HEAVY", 1), ("SCOUT", 4))  # chosen by experiments/fleet_sweep.py
+TIGHT_BUDGET = 750                         # at or below this a HEAVY costs too many drones
+TIGHT_CORE = (("SCOUT", 2),)               # chosen by experiments/tight_fleets.py
 HORIZON = 110          # ticks of hazard prediction
 MAX_STOPS = 4          # max orders per trip
 SEEDS = 8              # bundle seeds tried per (drone, hub)
@@ -62,10 +65,11 @@ class SkyFleetController:
 
     # ------------------------------------------------------------------ fleet
     def select_fleet(self, config: dict) -> list[dict] | None:
-        """FLEET_CORE first, then RUNNERs, leftover budget on SCOUTs; classes spread over hubs."""
+        """Core classes first, then RUNNERs, leftover budget on SCOUTs; classes spread over hubs."""
         budget, slots = int(config["fleet_budget"]), int(config["max_fleet_size"])
         count = {"HEAVY": 0, "SCOUT": 0, "RUNNER": 0}
-        for cls, want in FLEET_CORE + (("RUNNER", slots), ("SCOUT", slots)):
+        core = TIGHT_CORE if budget <= TIGHT_BUDGET else FLEET_CORE
+        for cls, want in core + (("RUNNER", slots), ("SCOUT", slots)):
             n = min(want, slots - sum(count.values()), budget // int(DRONE_SPECS[cls]["cost"]))
             count[cls] += n
             budget -= n * int(DRONE_SPECS[cls]["cost"])
@@ -738,8 +742,31 @@ class SkyFleetController:
                     return self._move(dr, h, "home_" + h["id"], direct)
                 if cheapest is None or leg[3] < cheapest[0]:
                     cheapest = (leg[3], h, direct)
+        if self._hold(dr, load):  # every hub is blocked now, but one opens up while we can still hover
+            return {"type": "IDLE", "drone_id": dr["id"], "debug_label": "hold"}
         _, h, direct = cheapest or (0.0, next(iter(self.hubs.values())), True)
         return self._move(dr, h, "limp_" + h["id"], direct)
+
+    def _hold(self, dr: dict, load: float) -> bool:
+        """True if hovering here for a while leads to a safe flight home."""
+        x, y, energy = dr["x"], dr["y"], 0.0
+        for k in range(1, 61):
+            t = self.now + k - 1
+            if t >= self.max_ticks:
+                return True
+            if any(z["start_tick"] <= t <= z["end_tick"] and math.hypot(x - z["x"], y - z["y"]) <= z["radius"]
+                   for z in self.nfz):
+                return False
+            stormy = any(math.hypot(x - c[0], y - c[1]) <= c[2] for c in self._storm_at(t))
+            energy += HOVER_DRAIN * (STORM_BATTERY_MULT if stormy else 1.0)
+            if energy + FLIGHT_RESERVE >= dr["battery"]:
+                return False
+            if k % 4 == 1:
+                for h in self.hubs.values():
+                    leg = self._fly(dr, x, y, load, t + 1, h["x"], h["y"], DOCK_R)
+                    if leg and not leg[4] and energy + leg[3] + 2 * FLIGHT_RESERVE <= dr["battery"]:
+                        return True
+        return False
 
     def _move(self, dr: dict, goal: dict, label: str, direct: bool = False) -> dict:
         x, y, speed = dr["x"], dr["y"], dr["max_speed"]
