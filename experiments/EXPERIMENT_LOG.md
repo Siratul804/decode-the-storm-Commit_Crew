@@ -116,7 +116,7 @@ Known limits: relays are never used; some heavy long-distance orders are impossi
 Recon is passive only. If every hub is blocked at once a crash or NFZ hits are still possible ("locked" test: 1 crash, 3 hits in 25 maps, v5 and hold alike).
 Plan accuracy (`check_plans.py`): 98% of 2309 trips on the exact predicted tick, minimum landing battery 5.9.
 
-# Stage 6: deliberate recon (v7, current champion)
+# Stage 6: deliberate recon (v7, rollback baseline)
 
 v7 = v6 + a "last call" scan: deliveries get first chance to pass a zone; 40 ticks before it is lost, one free drone is sent
 if the hidden orders are worth the detour, the full trip is safe, and no committed route already passes it.
@@ -131,3 +131,84 @@ Public: 637.03 / 601.62 / 663.20 / 571.26 = 604.17 (v6 603.03). All 3 public zon
 
 Tuning (seeds 1000-1004 / 1010-1014): scanning at the first chance -5.7 ± 4.2 / +11.0 ± 5.0; RECON_LAST 20: -1.2 / +9.8; 40: +3.9 / +19.4; 70: -2.2 / +11.0.
 The one crash in the storm set is identical in v6 and v7 (E_recon+ 1300, D01_H, no scan involved).
+
+# Stage 7: heavy cargo (rejected, v7 kept)
+
+Question: can orders over 7.5 kg (only a HEAVY can lift them) be served without losing ordinary deliveries? Tool: `heavy_bench.py`.
+In v7 a HEAVY already gives most trips to heavy orders (about 2 light + 6 heavy), but earns about 1,450-1,750 points per 100 credits
+against 3,100-3,500 for a SCOUT and 2,550-2,950 for a RUNNER. Fleet cost is the bottleneck, not planning.
+The draft config holds no order data, so the bot cannot know at draft time that a map is heavy.
+
+| Change vs v7 (matched seeds) | Seeds | n | Heavy delivered | Mean | Worst map | Worst 20% |
+|---|---|---:|---:|---:|---:|---:|
+| Heavy orders weighted x1.5 | 1400-1402 | 12 | 40 -> 43 of 842 | +1.9 ± 2.3 | 448 -> 447 | 448.0 -> 447.8 |
+| Heavy orders weighted x1.5 | 1500-1502 (fresh) | 18 | 52 -> 56 of 1267 | -0.4 ± 1.6 | 256 -> 256 | 329.6 -> 329.6 |
+| Weighted x3 | 1400-1402 | 12 | 40 -> 41 of 842 | -0.7 ± 3.1 | 448 -> 430 | 448.0 -> 441.4 |
+| +1 HEAVY at every budget | 1400-1402 | 12 | 40 -> 97 of 842 | -6.3 ± 5.5 | 448 -> 455 | 448.0 -> 456.5 |
+| +1 HEAVY at every budget, x1.5 | 1400-1402 | 12 | 40 -> 119 of 842 | -3.4 ± 7.5 | 448 -> 437 | 448.0 -> 447.2 |
+| 2 HEAVY above 750, x1.5 | 1500-1502 (fresh) | 18 | 52 -> 102 of 1267 | -5.7 ± 5.4 | 256 -> 256 | 329.6 -> 329.6 |
+| 1 HEAVY at <= 750, x1.5 | 1500-1502 (fresh) | 18 | 52 -> 105 of 1267 | -11.7 ± 4.2 | 256 -> 270 | 329.6 -> 312.5 |
+| Planner pool respects lift capacity | 1400-1402 | 15 | 40 -> 31 of 1156 | -1.2 ± 3.3 | 311 -> 316 | 334.0 -> 323.2 |
+| Planner pool respects lift capacity | 1600-1603 (fresh) | 20 | 54 -> 47 of 1521 | +0.6 ± 2.3 | 266 -> 267 | 311.8 -> 321.2 |
+
+v6 vs v7 on 1500-1502: +0.8 ± 1.3, 54 heavy delivered. No crash, NFZ hit, invalid action or fallback in any run.
+`rejected_v8_heavy.py` = v7 + the pool change (HEAVY_POOL) and an order weight (HEAVY_BOOST, off).
+The pool change scored 609.26 on the four public maps (v7 604.17), but -0.5 ± 1.2 on 40 randomised public variants (4000-4009):
+worst 529 -> 526, worst 20% 576.1 -> 575.8. The public gain is noise, so it stays rejected.
+
+# Stage 8: drone-to-drone relays (rejected, v7 kept)
+
+Engine (`relay_engine_test.py`): UNLOAD only within 25 units of a hub; any drone may LOAD there afterwards. Same-tick handoff works
+only if the donor is earlier in the fleet list, otherwise +1 invalid. Freshness counts from the first LOAD; no relay bonus.
+
+Optimistic census (`relay_census.py`, seeds 5000-5003, 28 maps): 702 orders impossible directly, 562 because of weight (a relay cannot help)
+and 140 because of range (132 feasible with a relay). After paying for drone time they are worth 0-3.5 points per map
+(pub_04: 8 orders, 27 gross, 5.5 net). Shorter trips add 0-4.3 points per map.
+
+Tested: empty hub-to-hub flights and idle drones carry orders to a hub where they are worth more; the receiver plans after the drop.
+
+| Variant vs v7 (matched seeds) | Seeds | n | Orders moved | Mean | Worst map | Worst 20% |
+|---|---|---:|---:|---:|---:|---:|
+| Strict | 5000-5002 | 12 | 2 | +1.2 ± 0.9 | 467 -> 467 | 483.7 -> 483.7 |
+| Also orders already planned | 5000-5002 | 12 | 5 | -1.4 ± 2.7 | 467 -> 467 | 483.7 -> 482.8 |
+| Drone time at 30% price | 5000-5002 | 12 | 15 | +0.9 ± 1.4 | 467 -> 461 | 483.7 -> 480.7 |
+| Loose | 5000-5002 | 12 | 27 | -2.3 ± 3.0 | 467 -> 463 | 483.7 -> 481.6 |
+| **Strict (fresh)** | 5100-5105 | 42 | 6 | **-0.7 ± 0.9** | 270 -> 270 | 347.4 -> 343.9 |
+
+Fresh: 2 improved, 2 regressed, 38 unchanged. Public 603.08 (v7 604.17; pub_04 571.26 -> 568.96). No crash, NFZ hit, invalid action or fallback.
+Not tested: planning both legs together with batching; one drone recharging mid-route with cargo aboard.
+
+# Stage 9: blackout charging (v8_blackout, current submission)
+
+Bottleneck: ~250 drone-ticks/map docked at dark hubs with a low battery, mostly after flying there to fetch a job.
+Removing blackouts gives v7 +53.1 ± 5.8 (n=28). Knowing all future outages gives only +6.8 ± 3.7 (n=14).
+Changes: `_charge_first` (charge at a powered hub before a job at a dark one if it launches >= 5 ticks sooner),
+4-tick top-up before trips landing at a dark hub, exact handling of several/overlapping outages.
+Public: 637.03 / 601.62 / 657.17 / 583.81 = 609.08 (v7 604.17). Official check passed.
+
+| Fresh matched seeds, v8_blackout vs v7 | n | Mean | Worst map | Worst 20% | Up/down/same |
+|---|---:|---:|---:|---:|---:|
+| 7 blackout kinds, 3100-3109 | 70 | +9.2 ± 2.2 | 267 -> 271 | 330.1 -> 341.0 | 43/21/6 |
+| 4 kinds without blackouts, 3100-3103 | 16 | 0.0 (same scores) | 485 -> 485 | 520.0 -> 520.0 | 0/0/16 |
+| Overlapping outages at one hub, 3100-3109 | 10 | +6.4 ± 5.2 | 473 -> 495 | 480.9 -> 500.1 | 7/3/0 |
+| Second check: 5 suite kinds, 6300-6305 | 30 | +6.6 ± 2.2 | 273 -> 273 | 297.4 -> 306.5 | 11/5/14 |
+| Second check: G_all, 6500-6503 | 4 | -9.3 ± 10.0 | 263 -> 243 | - | 1/3/0 |
+| Second check: G_all, 7100-7109 | 10 | +9.3 ± 3.0 | 277 -> 288 | - | 6/0/4 |
+| Second check: public variants + plain maps, 7000-7002 | 15 | +5.5 ± 2.7 | 571 -> 571 | 576.2 -> 583.9 | 5/0/10 |
+
+Crashes 0, invalid 0; NFZ hits 0 -> 1 in 70 maps. Weak spot: pads+blackout -5.3 ± 3.7 (n=10), but +14 on 6300-6305 (n=6).
+Rejected (tuning, n=14): several outages only -0.3 ± 3.4; that + ranking hubs by powered time -4.6 ± 4.4; top-up 6/8 alone +0.3/+1.2.
+
+# Stage 10: recon follow-up (v8_recon, optional, not combined)
+
+Cause of v7's 14 missed hard zones (1100-1109): in all 14, free drones could reach the zone but lacked charge.
+Change: a docked drone may charge first if it would arrive within 12 ticks of the zone being lost. Those zones: 76 -> 88 of 90.
+Fresh seeds 2100-2105, n=72: zones 198 -> 212 of 216, hidden points +3.9 ± 1.1, total score only +0.7 ± 0.9 (23/20/29),
+worst map 230 -> 230, worst 20% 287.1 -> 288.0, ordinary deliveries 5651 -> 5561. Zones beside NFZs/blackouts: -3.6 ± 4.9 (n=6).
+Public unchanged (604.17). No proven total gain, and untested together with v8_blackout.
+
+# Stage 11: worst maps and low coverage (rejected)
+
+`score_audit.py`, `worst_maps.py`: worst maps have full safety; points go to orders no drone can lift and orders nobody has time for.
+Below 30% delivered the energy score is scaled down. Valuing every delivery more in that case (`rejected_v9_coverage.py`):
+G_all 6400-6405 +16.3 ± 5.7 vs v7, but on top of v8_blackout it lost: 7100-7109 +0.2 vs +9.3 (n=10). Rejected.
