@@ -77,7 +77,7 @@ Recon rejected: 17/24 zones already scanned in passing; free-scan ceiling +1.0 �
     python3 experiments/compare.py 8 p900 "v3||" "v4||"     # private-like
     python3 experiments/empty_flying.py commit_crew.py 4 900
 
-# Stage 4: charging-pad planning (v5, current champion)
+# Stage 4: charging-pad planning (v5)
 
 Engine: each hub charges at most `charge_pads` drones per tick, lowest battery % first, even drones with no job.
 v5: (1) only the drones closest to launching a job request a pad; (2) the fleet plan waits behind other drones' planned charging.
@@ -95,7 +95,7 @@ v5: (1) only the drones closest to launching a job request a pad; (2) the fleet 
 
 Ablation (tuning seeds): pad order only +8.0 ± 2.8, queue forecast only +1.6 ± 2.5, both +11.7 ± 2.6.
 
-# Stage 5: private-map robustness audit (v6, current champion)
+# Stage 5: private-map robustness audit (v6)
 
 `private_suite.py` builds maps from scratch (7 single-stress kinds, 7 combinations). They are our interpretation of the guide, not the hidden maps.
 v6 = v5 + two changes: (1) "hold": hover when every hub is blocked but one opens in time; (2) no HEAVY at budgets <= 750 (2 SCOUT + RUNNERs).
@@ -115,3 +115,19 @@ Rejected: tracking several outages per hub (`rejected_v6a_multi_outage.py`): -2.
 Known limits: relays are never used; some heavy long-distance orders are impossible without them (72/747 in heavy+long maps).
 Recon is passive only. If every hub is blocked at once a crash or NFZ hits are still possible ("locked" test: 1 crash, 3 hits in 25 maps, v5 and hold alike).
 Plan accuracy (`check_plans.py`): 98% of 2309 trips on the exact predicted tick, minimum landing battery 5.9.
+
+# Stage 6: deliberate recon (v7, current champion)
+
+v7 = v6 + a "last call" scan: deliveries get first chance to pass a zone; 40 ticks before it is lost, one free drone is sent
+if the hidden orders are worth the detour, the full trip is safe, and no committed route already passes it.
+Public: 637.03 / 601.62 / 663.20 / 571.26 = 604.17 (v6 603.03). All 3 public zones scanned (v6: 2).
+
+| Matched seeds, v7 vs v6 | n | Zones v6 -> v7 | Mean | Worst map | Worst 20% |
+|---|---:|---:|---:|---:|---:|
+| Ordinary zones, 1100-1109 (fresh) | 30 | 75 -> 88 of 90 | +3.7 ± 1.9 | 298 -> 303 | 306.2 -> 310.0 |
+| Hard zones, 1100-1109 (fresh) | 30 | 29 -> 76 of 90 | +14.8 ± 3.8 | 293 -> 292 | 301.6 -> 311.6 |
+| Other map kinds, 1200-1203 | 18 | 15 -> 17 of 18 | +1.0 ± 0.9 | 476 -> 480 | 491.9 -> 493.6 |
+| Hard zones + severe storms, 1300-1307 | 24 | 20 -> 69 of 72 | +4.2 ± 5.1 | 235 -> 265 | 259.3 -> 274.6 |
+
+Tuning (seeds 1000-1004 / 1010-1014): scanning at the first chance -5.7 ± 4.2 / +11.0 ± 5.0; RECON_LAST 20: -1.2 / +9.8; 40: +3.9 / +19.4; 70: -2.2 / +11.0.
+The one crash in the storm set is identical in v6 and v7 (E_recon+ 1300, D01_H, no scan involved).
