@@ -698,6 +698,8 @@ class SkyFleetController:
                       if self.now <= z["expire_tick"] and (i in live or self.now < z["active_tick"])}
         waits: dict[str, int] = {}  # drones charging for a job -> ticks until launch
         orders = {o["id"]: o for o in state["orders"]}
+        # A new order can change the best plan: drones still flying in empty may then switch jobs.
+        replan = any(o["spawn_tick"] == self.now for o in state["orders"])
         acts: dict[str, dict] = {}
         free: list[dict] = []
 
@@ -721,7 +723,7 @@ class SkyFleetController:
                     continue
                 del self.scan[did]  # scanned, expired or no longer safe: back to normal planning
             plan = self.dest.get(did)
-            if plan and dock != plan["hub"]:
+            if plan and dock != plan["hub"] and not replan:
                 h = self.hubs[plan["hub"]]
                 leg = self._fly(dr, dr["x"], dr["y"], 0.0, self.now, h["x"], h["y"], DOCK_R)
                 if leg and not leg[4] and leg[3] + FLIGHT_RESERVE <= dr["battery"]:
